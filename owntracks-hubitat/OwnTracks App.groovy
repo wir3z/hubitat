@@ -187,13 +187,14 @@
  *  1.9.10     2026-10-25      - Forward only the OwnTracks and User-Agent headers to the recorder and secondary hub.
  *  1.9.11     2026-11-07      - Added a remote access choice (Hubitat cloud, external reverse proxy or local only) that replaces 'Disable cloud links', optional revocable view keys for web links, and a setting to block all cloud requests.  Web pages, map data and member commands are refused through the cloud or a reverse proxy unless it is the chosen remote access.  Map pages use relative URLs.
  *  1.9.12     2026-11-20      - Business and place names from the reverse geocode are no longer added as regions, which created false arrived/departed events.  The place name is shown in the member location, tiles and map history.
+ *  1.9.13     2026-12-02      - Fixed exceptions after deleting an enabled member, on transition notifications for regions not on the hub, on member pages for unknown members, and when scheduling in half-hour time zones.  'Retrieve Region List from Secondary Hub' no longer deactivates the selected members.  Private members receive the home region as a valid waypoint list.  Fixed imperial units on the Google family map accuracy circle, trip odometer and speed icon, and 'null' battery and distance values.  Region edits are kept when the page refreshes.  Geocode provider defaults are stored as the enum value.
 */
 
 import groovy.transform.Field
 import groovy.json.JsonBuilder
 import java.text.SimpleDateFormat
 
-def appVersion() { return '1.9.12' }
+def appVersion() { return '1.9.13' }
 
 @Field static final Map BATTERY_STATUS = [ '0': 'Unknown', '1': 'Unplugged', '2': 'Charging', '3': 'Full' ]
 @Field static final Map DATA_CONNECTION = [ 'w': 'WiFi', 'm': 'Mobile', 'o': 'Offline'  ]
@@ -558,7 +559,7 @@ def configureHubApp() {
             input name: 'sectionGeocode', type: 'button', title: sectionTitle(state.show.geocode, 'Geocode API Settings - Converts latitude/longitude to address'), submitOnChange: true, style: sectionStyle()
             if (state.show.geocode) {
                 input name: 'geocodeProvider', type: 'enum', title: 'Select the optional geocode provider for address lookups.  Allows location latitude/longitude to be displayed as physical address.', description: 'Enter', defaultValue: DEFAULT_geocodeProvider, options: GEOCODE_PROVIDERS, submitOnChange: true
-                if (geocodeProvider != '0') {
+                if ("${geocodeProvider}" != '0') {
                     paragraph('<b><i>Google provides the best accuracy, but offers the least amount of free locations - Google usage quota is reset MONTHLY vs DAILY for the other providers.</i></b>')
                     String provider = GEOCODE_USAGE_COUNTER[geocodeProvider?.toInteger()]
                     usageCounter = state."$provider"
@@ -849,7 +850,7 @@ def advancedLocation() {
             input name: 'resetLocationDefaultsButton', type: 'button', title: 'Restore Defaults', state: 'submit'
             input name: 'monitoring', type: 'enum', title: "Location reporting mode, Recommended=${MONITORING_MODES[DEFAULT_monitoring]}", required: true, options: MONITORING_MODES, defaultValue: DEFAULT_monitoring, submitOnChange: true
             if (androidMembers()) {
-                input name: 'ping', type: 'number', title: "Device will send a location interval at this heart beat interval (minutes) (15..360), Recommended=${DEFAULT_ping} (<b>Android ONLY</b>)", required: true, range: '15..60', defaultValue: DEFAULT_ping
+                input name: 'ping', type: 'number', title: "Device will send a location interval at this heart beat interval (minutes) (15..60), Recommended=${DEFAULT_ping} (<b>Android ONLY</b>)", required: true, range: '15..60', defaultValue: DEFAULT_ping
                 input name: 'highPowerMode', type: 'bool', title: 'Use GPS for high accuracy locations.  <b>NOTE:</b> This will consume slightly more battery but will offer better performance in areas with poor WiFi/Cell coverage. (<b>Android ONLY</b>)', defaultValue: DEFAULT_highPowerMode, submitOnChange: true
                 // if in high power mode, default to high accuracy pings
                 if (highPowerMode) {
@@ -1074,7 +1075,7 @@ def configureNotifications() {
 
 def memberInGlobalMemberGroup(member) {
     // check if the member is part of the global member group (undefined or zero), or is a secondary hub update
-    return ((member.name == COMMON_CHILDNAME) || (member?.groups == null) || (member?.groups?.find { it == "${DEFAULT_globalGroupNumber }" }))
+    return ((member?.name == COMMON_CHILDNAME) || (member?.groups == null) || (member?.groups?.find { it == "${DEFAULT_globalGroupNumber }" }))
 }
 
 def getMatchingGroupMembersForMember(member) {
@@ -1083,7 +1084,7 @@ def getMatchingGroupMembersForMember(member) {
     settings?.enabledMembers.each { enabled ->
         enabledMember = state.members.find { it.name == enabled }
         // if the member is part of the enabled members group, add them to the map
-        if (!(settings?.privateMembers.find { it == enabled }) && ((member?.groups == null) || (enabledMember?.groups?.intersect(member?.groups)))) {
+        if (enabledMember && !(settings?.privateMembers.find { it == enabled }) && ((member?.groups == null) || (enabledMember?.groups?.intersect(member?.groups)))) {
             groupMembers << enabledMember
         }
     }
@@ -1096,7 +1097,7 @@ def enabledAndNotHiddenMembers() {
     // build a list of enabled and not hidden members, and deal with global membership
     settings?.enabledMembers.each { enabled ->
         enabledMember = state.members.find { it.name == enabled }
-        if (!(settings?.privateMembers.find { it == enabled }) && memberInGlobalMemberGroup(enabledMember)) {
+        if (enabledMember && !(settings?.privateMembers.find { it == enabled }) && memberInGlobalMemberGroup(enabledMember)) {
             allowedMembers << enabled
         }
     }
@@ -1377,7 +1378,7 @@ def addRegions() {
             |1. Add the region to be information.\r
             |2. Once 'Save' is selected, all enabled members will automatically receive the changes on their next location report.\r
             """.stripMargin())
-            if (geocodeProvider == '0') {
+            if ("${geocodeProvider}" == '0') {
                 paragraph("<b>Configure a geocode provider in 'Additional Hubitat App Settings' -> 'Geocode Settings' to enable address to latitude/longitude lookup.</b>")
             } else {
                 input 'regionAddress', 'text', title: 'Enter address to populate the latitude/longitude.  Confirm the location is correct using the map below.', submitOnChange: true
@@ -1423,14 +1424,15 @@ def editRegions() {
             if (regionToEdit) {
                 // get the place map and assign the current values
                 def foundPlace = state.places.find { it.desc == regionToEdit }
-                app.updateSetting('regionName', [value:foundPlace.desc, type:'text'])
-                if (state.previousRegionName != regionName) {
+                // only load the stored values when a different region is selected, so edits survive the page refreshes
+                if (state.previousRegionName != regionToEdit) {
+                    app.updateSetting('regionName', [value:foundPlace.desc, type:'text'])
                     app.updateSetting('regionRadius', [value:displayMFtVal(foundPlace.rad.toInteger()), type:'number'])
                     app.updateSetting('regionLat', [value:foundPlace.lat, type:'double'])
                     app.updateSetting('regionLon', [value:foundPlace.lon, type:'double'])
                 }
-                // save the name in so we can retrieve the values should it get changed below
-                state.previousRegionName = regionName
+                // the original name, used by the save to find the region should it get renamed below
+                state.previousRegionName = regionToEdit
                 paragraph("<iframe src='${regionMapLink(newRegionMap(settings['regionLat'], settings['regionLon'], settings['regionRadius']))}' style='height: 500px; width:100%; border: none;'></iframe>")
                 input name: 'regionName', type: 'text', title: 'Name', required: true
                 input name: 'regionRadius', type: 'number', title: "Detection radius (${smallUnits()})", required: true, range: "${displayMFtVal(50)}..${displayMFtVal(1000)}", submitOnChange: true
@@ -1619,6 +1621,7 @@ String appButtonHandler(btn) {
         case 'getRegionsFromSecondaryButton':
             retrieveRegionsFromSecondaryHub()
             result = 'Regions requested from secondary hub.'
+            break
         case 'deactivateMembersButton':
             if (selectDeactivateFamilyMembers) {
                 selectDeactivateFamilyMembers.each { name ->
@@ -1642,6 +1645,15 @@ String appButtonHandler(btn) {
                         logDebug("Device for ${name} does not exist.")
                     }
                     state.members.remove(deleteIndex)
+                }
+                // remove the deleted members from the member selections, otherwise they are looked up after they no longer exist
+                ['enabledMembers', 'privateMembers', 'syncMobileSettings'].each { selection ->
+                    def remaining = (settings[selection] ?: []) - selectFamilyMembers
+                    if (remaining) {
+                        app.updateSetting(selection, [value: remaining, type: 'enum'])
+                    } else {
+                        app.removeSetting(selection)
+                    }
                 }
                 result = "Deleting family members '${selectFamilyMembers}'"
                 logWarn(result)
@@ -1878,7 +1890,7 @@ def initializeHub(forceDefaults) {
     if (forceDefaults || (warnOnDisabledMember == null)) { app.updateSetting('warnOnDisabledMember', [value: DEFAULT_warnOnDisabledMember, type: 'bool']) }
     if (forceDefaults || (warnOnMemberSettings == null)) { app.updateSetting('warnOnMemberSettings', [value: DEFAULT_warnOnMemberSettings, type: 'bool']) }
     if (forceDefaults || (highAccuracyOnPing == null)) { app.updateSetting('highAccuracyOnPing', [value: DEFAULT_highAccuracyOnPing, type: 'bool']) }
-    if (forceDefaults || (geocodeProvider == null)) { app.updateSetting('geocodeProvider', [value: DEFAULT_geocodeProvider, type: 'number']) }
+    if (forceDefaults || (geocodeProvider == null)) { app.updateSetting('geocodeProvider', [value: "${DEFAULT_geocodeProvider}", type: 'enum']) }
     if (forceDefaults || (geocodeFreeOnly == null)) { app.updateSetting('geocodeFreeOnly', [value: DEFAULT_geocodeFreeOnly, type: 'bool']) }
     if (forceDefaults || (useCustomNotificationMessage == null)) { app.updateSetting('useCustomNotificationMessage', [value: DEFAULT_useCustomNotificationMessage, type: 'bool']) }
     if (forceDefaults || (addNewRegionsToMemberNotificationList == null)) { app.updateSetting('addNewRegionsToMemberNotificationList', [value: DEFAULT_addNewRegionsToMemberNotificationList, type: 'bool']) }
@@ -2014,6 +2026,7 @@ def updated() {
     // create a presence child device for each enabled member - we will need to manually removed children unless the app is uninstalled
     settings?.enabledMembers.each { enabledMember ->
         member = state.members.find { it.name == enabledMember }
+        if (!member) { return }
         // default to false
         syncSettings = false
         // create the child if it doesn't exist
@@ -2070,12 +2083,10 @@ def updated() {
                 X        every day of the week
                   X      every year
     */
-    // get the time zone offset so we can schedule at midnight GMT
-    def timeZoneOffset = (location.timeZone.rawOffset) / (3600 * 1000)
-    if (timeZoneOffset < 0) {
-        timeZoneOffset = 24 + timeZoneOffset
-    }
-    schedule("0 0 $timeZoneOffset * * ? *", dailyScheduler)
+    // schedule at midnight GMT in hub local time, keeping the minutes for half-hour time zones
+    Integer offsetMinutes = location.timeZone.rawOffset.intdiv(60 * 1000)
+    Integer gmtMidnightMinutes = ((offsetMinutes % 1440) + 1440) % 1440
+    schedule("0 ${gmtMidnightMinutes % 60} ${gmtMidnightMinutes.intdiv(60)} * * ? *", dailyScheduler)
     // refresh the maps nightly
     schedule('0 0 0 * * ? *', nightlyMaintenance)
     nightlyMaintenance()
@@ -2168,10 +2179,10 @@ def generateTransitionNotification(memberName, transitionEvent, transitionRegion
     place = state.places.find { it.desc == transitionRegion }
     if (transitionEvent == 'arrived at') {
         notificationDevices = member?.enterDevices
-        notificationDeviceRegion = member?.enterRegions.find { it.toInteger() == place.tst }
+        notificationDeviceRegion = member?.enterRegions.find { it.toInteger() == place?.tst }
     } else {
         notificationDevices = member?.leaveDevices
-        notificationDeviceRegion = member?.leaveRegions.find { it.toInteger() == place.tst }
+        notificationDeviceRegion = member?.leaveRegions.find { it.toInteger() == place?.tst }
     }
 
     if (useCustomNotificationMessage) {
@@ -2325,7 +2336,7 @@ def nightlyMaintenance() {
     // loop through all the enabled members
     settings?.enabledMembers.each { enabledMember ->
         member = state.members.find { it.name == enabledMember }
-        deviceWrapper = getChildDevice(member.id)
+        deviceWrapper = (member ? getChildDevice(member.id) : null)
         deviceWrapper?.generatePastLocationsTile()
     }
     // check if we need to notify on stale locations
@@ -2745,7 +2756,7 @@ def updateDevicePresence(member, data) {
             // needed for safe migration from 1.7.11
             if (wifiPresenceKeepRadius == null) { app.updateSetting('wifiPresenceKeepRadius', [value: DEFAULT_wifiPresenceKeepRadius, type: 'number']) }
             // or connected to a listed SSID and within the next geofence
-            data.memberWiFiHome = (data.currentDistanceFromHome < (wifiPresenceKeepRadius?.toDouble() / 1000)) && isSSIDMatch(homeSSID, deviceWrapper)
+            data.memberWiFiHome = (data.currentDistanceFromHome < (((wifiPresenceKeepRadius != null) ? wifiPresenceKeepRadius : DEFAULT_wifiPresenceKeepRadius).toDouble() / 1000)) && isSSIDMatch(homeSSID, deviceWrapper)
 
             // if either the hub or the mobile reports it is home, then make the member present
             if (memberHubHome || memberMobileHome || data.memberWiFiHome) {
@@ -3167,7 +3178,7 @@ def sendWaypoints(currentMember) {
     logDescriptionText("Updating waypoints for user ${currentMember.name}")
     // If the member isn't public, then only send the home place
     return (settings?.privateMembers?.find { member -> member == currentMember.name } ?
-        [ _type:'cmd', action:'setWaypoints', waypoints:[ _type:'waypoints', waypoints:homeRegion() ] ] :
+        [ _type:'cmd', action:'setWaypoints', waypoints:[ _type:'waypoints', waypoints:(homeRegion() ? [ homeRegion() ] : []) ] ] :
         [ _type:'cmd', action:'setWaypoints', waypoints:[ _type:'waypoints', waypoints:(isAndroidMember(currentMember?.appVersion) ? getNonFollowRegions(COLLECT_PLACES['map']) : state.places) ] ])
 }
 
@@ -3532,7 +3543,7 @@ def getReverseGeocodeAddress(data) {
 }
 
 def reverseGeocode(lat, lon) {
-    if ((geocodeProvider != '0') && (geocodeProvider != null) && geocodeAllowed()) {
+    if (("${geocodeProvider}" != '0') && (geocodeProvider != null) && geocodeAllowed()) {
         // generate the reverse loopup URL based on the provider
         lookupUrl = GEOCODE_ADDRESS[geocodeProvider.toInteger()] + REVERSE_GEOCODE_REQUEST_LAT[geocodeProvider.toInteger()] + lat.toDouble().round(6) + REVERSE_GEOCODE_REQUEST_LON[geocodeProvider.toInteger()] + lon.toDouble().round(6) + GEOCODE_KEY[geocodeProvider.toInteger()] + settings["geocodeAPIKey_$geocodeProvider"]?.trim()
         String address = ADDRESS_JSON[geocodeProvider.toInteger()]
@@ -3549,7 +3560,7 @@ def reverseGeocode(lat, lon) {
 def geocode(address) {
     double lat = 0.0
     double lon = 0.0
-    if ((geocodeProvider != '0') && (geocodeProvider != null) && geocodeAllowed()) {
+    if (("${geocodeProvider}" != '0') && (geocodeProvider != null) && geocodeAllowed()) {
         // generate the forward loopup URL based on the provider
         lookupUrl = GEOCODE_ADDRESS[geocodeProvider.toInteger()] + GEOCODE_REQUEST[geocodeProvider.toInteger()] + address + GEOCODE_KEY[geocodeProvider.toInteger()] + settings["geocodeAPIKey_$geocodeProvider"]?.trim()
         // replace the spaces with %20 to make it URL friendly
@@ -4252,7 +4263,7 @@ def displayMemberMap() {
     String htmlData = 'Private Member'
 
     if (isRemoteAccessAllowed(request.HOST, request.headers)) {
-        def deviceWrapper = getChildDevice(member.id)
+        def deviceWrapper = (member ? getChildDevice(member.id) : null)
         if (deviceWrapper) {
             displayData = deviceWrapper.generateMember(pageApiURL('../apidata', request.headers, params?.k))
             // only display if we could retrieve the data
@@ -4277,7 +4288,7 @@ def displayMemberPresence() {
     String htmlData = 'Member Not Configured'
 
     if (isRemoteAccessAllowed(request.HOST, request.headers)) {
-        def deviceWrapper = getChildDevice(member.id)
+        def deviceWrapper = (member ? getChildDevice(member.id) : null)
         if (deviceWrapper) {
             displayData = deviceWrapper.generatePresence(pageApiURL('../apidata', request.headers, params?.k))
             // only display if we could retrieve the data
@@ -4302,7 +4313,7 @@ def displayMemberPastLocations() {
     String htmlData = 'OwnTracks Recorder Not Configured or Private Member'
 
     if (isRemoteAccessAllowed(request.HOST, request.headers)) {
-        def deviceWrapper = getChildDevice(member.id)
+        def deviceWrapper = (member ? getChildDevice(member.id) : null)
         if (deviceWrapper) {
             displayData = deviceWrapper.generatePastLocations()
             // only display if we could retrieve the data
@@ -4377,7 +4388,7 @@ def processAPIData() {
                         'cog' :         member.bearing,
                         'spd' :         deviceWrapper?.currentValue('lastSpeed'),
                         'bat' :         member?.battery,
-                        'acc' :         deviceWrapper?.currentValue('accuracy'),
+                        'acc' :         member?.accuracy,
                         'wifi' :        member?.wifi,
                         'ps' :          member?.ps,
                         'hib' :         (member?.hib ? member?.hib : '0'),
@@ -5221,7 +5232,7 @@ def generateGoogleFriendsMap() {
                                             "<tr>" +
                                                 "<td align='center' rowspan='5' style='width:" + (thumbnailSize + 20) + "px;'><img src='" + src + "' width='" + thumbnailSize + "' height='" + thumbnailSize + "' data-member='" + member + "'></td>" +
                                                 "<td align='left'" + (((locations[member].wifi == "0") || (locations[member].hib != "0") || (locations[member].bo != "0") || (locations[member].per != "0")) ? " style='color:red'>" : ">") + ((locations[member].data == "m") ? "&#128246;" + (locations[member].wifi != "null" ? (locations[member].wifi == "0" ? "<s>&#128732;</s>" : "") : "") : (locations[member].data == "w" ? "&#128732;" : "")) + "</td>" +
-                                                "<td align='right'" + (locations[member].ps ? " style='color:red'>" : ">") + (locations[member].bs == "2" ? "&#9889;" : "&#128267;") + (locations[member].bat != "null" ? locations[member].bat + "%" : "") + "</td>" +
+                                                "<td align='right'" + (locations[member].ps ? " style='color:red'>" : ">") + (locations[member].bs == "2" ? "&#9889;" : "&#128267;") + (locations[member].bat != null ? locations[member].bat + "%" : "") + "</td>" +
                                             "</tr>" +
                                             "<tr>" +
                                                 "<td align='left'" + (((locations[member].wifi == "0") || (locations[member].hib != "0") || (locations[member].bo != "0") || (locations[member].per != "0")) ? " style='color:red'>" : ">") + "<b>" + locations[member].name + "</b></td>" +
@@ -5229,7 +5240,7 @@ def generateGoogleFriendsMap() {
                                             "</tr>" +
                                             "<tr>" +
                                                 "<td align='left'>" + locations[member].loc + "</td>" +
-                                                "<td align='right'>" + (locations[member].dfh != 'null' ? locations[member].dfh + " ${largeUnits()}" : "&nbsp;") + "</td>" +
+                                                "<td align='right'>" + (locations[member].dfh != null ? locations[member].dfh + " ${largeUnits()}" : "&nbsp;") + "</td>" +
                                             "</tr>" +
                                             "<tr>" +
                                                 "<td align='left'>" + "Since: " + locations[member].since + "</td>" +
@@ -5387,7 +5398,7 @@ def generateGoogleFriendsMap() {
                         "<table style='width:100%;font-size:" + scaleText + "em'>" +
                             "<tr>" +
                                 "<td align='left'" + (((position.wifi == "0") || (position.hib != "0") || (position.bo != "0") || (position.per != "0")) ? " style='color:red'>" : ">") + ((position.data == "m") ? "&#128246;" + (position.wifi != "null" ? (position.wifi == "0" ? "<s>&#128732;</s>" : "") : "") : (position.data == "w" ? "&#128732;" : "")) + "</td>" +
-                                "<td align='right'" + (position.ps ? " style='color:red'>" : ">") + (position.bs == "2" ? "&#9889;" : "&#128267;") + (position.bat != "null" ? position.bat + "%" : "") + "</td>" +
+                                "<td align='right'" + (position.ps ? " style='color:red'>" : ">") + (position.bs == "2" ? "&#9889;" : "&#128267;") + (position.bat != null ? position.bat + "%" : "") + "</td>" +
                             "</tr>" +
                         "</table>" +
                         "<table style='width:100%;font-size:" + scaleText + "em'>" +
@@ -5405,13 +5416,13 @@ def generateGoogleFriendsMap() {
                         "<hr>" +
                         "<table style='width:100%;font-size:" + scaleText + "em'>" +
                             "<tr align='center'>" +
-                                (position.dfh != "null" ? "<th width=33%>&#127968;</th>" : "") +
+                                (position.dfh != null ? "<th width=33%>&#127968;</th>" : "") +
                                 "<th width=33%>&#128270;</th>" +
-                                "<th width=33%>" + getSpeedIcon(position.spd) + "</th>" +
+                                "<th width=33%>" + getSpeedIcon(${imperialUnits} ? (position.spd / 0.621371) : position.spd) + "</th>" +
                             "</tr>" +
                             "<tr align='center'>" +
-                                (position.dfh != "null" ? "<td width=33%>" + position.dfh + " ${largeUnits()}</td>" : "") +
-                                "<td width=33%>" + position.acc + " ${smallUnits()}</td>" +
+                                (position.dfh != null ? "<td width=33%>" + position.dfh + " ${largeUnits()}</td>" : "") +
+                                "<td width=33%>" + convertMetersToFeet(position.acc) + " ${smallUnits()}</td>" +
                                 "<td width=33%>" + position.spd + " ${velocityUnits()}</td>" +
                             "</tr>" +
                         "</table>" +
@@ -5487,7 +5498,7 @@ def generateGoogleFriendsMap() {
                                     break;
                                 }
                             }
-                            tripStatus = position[index].odo + " ${largeUnits()} Trip #" + position[index].tp;
+                            tripStatus = ((${imperialUnits} ? 0.621371 : 1) * (position[index].odo || 0)).toFixed(1) + " ${largeUnits()} Trip #" + position[index].tp;
                         }
 
                         if ((findFullTrip && !tripEndFound) || (!findFullTrip && (position[index].mkr == "${memberMiddleMarker}"))) {
@@ -5557,7 +5568,7 @@ def generateGoogleFriendsMap() {
                         return(contentString)
                     };
                 </script>
-                <script src="https://maps.googleapis.com/maps/api/js?key=${APIKey}&loading=async&libraries=marker,maps&callback=initMap"></script>
+                <script src="https://maps.googleapis.com/maps/api/js?key=${APIKey}&loading=async&libraries=marker,maps,geometry&callback=initMap"></script>
             </div>
         </body>
         </html>
@@ -5657,7 +5668,7 @@ def generateMemberDeviceStatus() {
     // loop through all the enabled members
     settings?.enabledMembers.each { enabledMember ->
         member = state.members.find { it.name == enabledMember }
-        deviceWrapper = getChildDevice(member.id)
+        deviceWrapper = (member ? getChildDevice(member.id) : null)
         if (deviceWrapper) {
             def memberLocation = [
                 'name' :                "${member.name}",

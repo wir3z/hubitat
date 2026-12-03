@@ -154,12 +154,13 @@
  *  1.9.2      2026-10-02      - Formatting cleanup.
  *  1.9.3      2026-11-07      - Member map and presence pages use the relative data URL supplied by the app.
  *  1.9.4      2026-11-20      - Added a 'place' attribute for the business or place name at the member location, used as the location when not in a region.
+ *  1.9.5      2026-12-02      - Fixed a false arrival after a departure: leave transitions and held transition replays no longer overwrite the location, distance or speed.  Fixed double unit conversion of distance and speed on the member tile, a PastLocations tile exception when the source topic was missing, an exception for private members off WiFi, and location reports being held by the transition deadband.
  **/
 
 import java.text.SimpleDateFormat
 import groovy.transform.Field
 
-def driverVersion() { return '1.9.4' }
+def driverVersion() { return '1.9.5' }
 
 @Field static final Map MONITORING_MODE = [ 0: 'Unknown', 1: 'Significant', 2: 'Move' ]
 @Field static final Map BATTERY_STATUS = [ 0: 'Unknown', 1: 'Unplugged', 2: 'Charging', 3: 'Full' ]
@@ -269,6 +270,7 @@ def installed() {
     state.homeName = ''
     state.pendingTransitionUpdateData = ''
     state.transitionDeadband = 0
+    state.lastLocationTst = 0
     state.presence = ''
     updated()
 }
@@ -346,11 +348,12 @@ def deletePrivateExtendedAttributes() {
 def updateAttributes(data) {
     // remove the attributes if not enabled or the member is private
     deleteExtendedAttributes(data.private)
+    // attributes are only removed on location reports, as transitions omit most fields
+    Boolean locationType = (data._type == 'location')
     if (data.private) {
         deletePrivateExtendedAttributes()
     } else {
         // display the extended attributes if they were received, but only allow them to be removed on non-transition event
-        locationType = (data._type == 'location')
         if (data?.acc)       { sendEvent(name: 'accuracy', value: parent.displayMFtVal(data.acc)) }           else { if (locationType) { device.deleteCurrentState('accuracy') } }
         if (data?.vac)       { sendEvent(name: 'verticalAccuracy', value: parent.displayMFtVal(data.vac)) }   else { if (locationType) { device.deleteCurrentState('verticalAccuracy') } }
         if (data?.alt)       { sendEvent(name: 'altitude', value: parent.displayMFtVal(data.alt)) }           else { if (locationType) { device.deleteCurrentState('altitude') } }
@@ -552,7 +555,7 @@ Boolean generateLocationEvent(member, homeName, data) {
     ]
 
     // if transition message occurs, we are in the same region and the deadband has not expired
-    if ((data?.desc == device.currentValue('transitionRegion')) && (data.tst < state.transitionDeadband)) {
+    if ((data._type == 'transition') && (data.desc == device.currentValue('transitionRegion')) && (data.tst < state.transitionDeadband)) {
         // set the deadband to a future time
         state.transitionDeadband = data.tst + (notificationHysteresisSeconds == null ? DEFAULT_notificationHysteresisSeconds : notificationHysteresisSeconds)
         // store the pending update
@@ -605,6 +608,13 @@ void processScheduledTransitionEvent() {
 }
 
 void processLocationEvent(data) {
+    // a held transition can be replayed after newer reports, so its position data is out of date
+    Boolean isStale = (data.tst < (state.lastLocationTst ?: 0))
+    if (!isStale) { state.lastLocationTst = data.tst }
+    // a departure says where the member was, not where they are now - keep the last reported location.
+    // private members always rewrite it, as updateAttributes deleted it.
+    Boolean updateLocation = !isStale && (data.private || !((data._type == 'transition') && (data.event == 'leave')))
+
     // mask private data
     if (!data.private) {
         // if we have a transition event
@@ -613,20 +623,24 @@ void processLocationEvent(data) {
             newTransitionEvent(data.desc, data.event, data.tst, data.memberWiFiHome)
         } else {
             // only log if there was a location change
-            if (device.currentValue('location') != data.currentLocation) {
+            if (updateLocation && (device.currentValue('location') != data.currentLocation)) {
                 if (logLocationChanges) { log.info "${device.displayName} is at $data.currentLocation" }
                 updateSinceTime(data.tst)
             }
         }
-        sendEvent( name: 'distanceFromHome', value: parent.displayKmMiVal(data.currentDistanceFromHome) )
-        sendEvent( name: 'lastSpeed', value: (data?.vel ? parent.displayKmMiVal(data.vel).toInteger() : 0) )
+        if (!isStale) {
+            sendEvent( name: 'distanceFromHome', value: parent.displayKmMiVal(data.currentDistanceFromHome) )
+            sendEvent( name: 'lastSpeed', value: (data?.vel ? parent.displayKmMiVal(data.vel).toInteger() : 0) )
+        }
     }
     // we only get .desc on a transition event
     if (state.homeName == data.desc) {
         // trigger a presence update
         newPresenceEvent(data.memberPresence, data.tst)
     }
-    sendEvent( name: 'location', value: data.currentLocation )
+    if (updateLocation) {
+        sendEvent( name: 'location', value: data.currentLocation )
+    }
     // schedule an update to ensure all attributes have been cached
     runIn(1, generateMemberTile)
 }
@@ -702,8 +716,8 @@ def generateMember(apiDataURL) {
                     ${(device.currentValue('dataConnection') != null) ? '<th width=25%>Data</th>' : ''}
                 </tr>
                 <tr align="center">
-                    <td width=25%>${parent.displayKmMiVal(device.currentValue('distanceFromHome'))} ${parent.largeUnits()}</td>
-                    ${(device.currentValue('lastSpeed') != null) ? "<td width=25%>${parent.displayKmMiVal(device.currentValue('lastSpeed'))} ${parent.velocityUnits()}</td>" : ''}
+                    <td width=25%>${device.currentValue('distanceFromHome')} ${parent.largeUnits()}</td>
+                    ${(device.currentValue('lastSpeed') != null) ? "<td width=25%>${device.currentValue('lastSpeed')} ${parent.velocityUnits()}</td>" : ''}
                     ${(device.currentValue('battery') != null) ? "<td width=25%>${device.currentValue('battery')} % ${(device.currentValue('batteryStatus') ? "<br>${device.currentValue('batteryStatus')}" : '')}</td>" : ''}
                     ${(device.currentValue('dataConnection') != null) ? "<td width=25%>${device.currentValue('dataConnection')}</td>" : ''}
                 </tr>
@@ -717,7 +731,7 @@ def generateMember(apiDataURL) {
 
 def generatePastLocations() {
     String htmlData = ''
-    if (parent.getRecorderURL() && (device.currentValue('location') != DEFAULT_privateLocation)) {
+    if (parent.getRecorderURL() && device.currentValue('sourceTopic') && (device.currentValue('location') != DEFAULT_privateLocation)) {
         // split the topic into it's elements.  user is [1], device is [2].
         topicElements = parent.splitTopic(device.currentValue('sourceTopic').toLowerCase())
 

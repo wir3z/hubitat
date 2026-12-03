@@ -10,7 +10,7 @@
  *  on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License
  *  for the specific language governing permissions and limitations under the License.
  *
- *  OwnTracks Driver
+ *  OwnTracks Common Driver
  *
  *  Allows common across friends operations for the OwnTracks main app.
  *
@@ -33,13 +33,16 @@
  *  1.8.3      2026-02-22      - Cleanup and lint.
  *  1.9.0      2026-03-04      - Increase revision to match new app APIs.
  *  1.9.1      2026-10-02      - Formatting cleanup.
+ *  1.9.2      2026-12-02      - Added the missing logging preference defaults.
  **/
 
 import groovy.transform.Field
 
-def driverVersion() { return '1.9.1' }
+def driverVersion() { return '1.9.2' }
 
 @Field static Boolean DEFAULT_displayFriendsTile = false
+@Field static Boolean DEFAULT_descriptionTextOutput = true
+@Field static Boolean DEFAULT_debugOutput = false
 
 metadata {
     definition(
@@ -73,7 +76,7 @@ def installed() {
 
 def updated() {
     logDescriptionText("${device.name}: Location Tracker Common Driver has been Updated")
-    // generate / remove the member tile as required
+    // generate / remove the friends and config map tiles as required
     push()
 }
 
