@@ -188,13 +188,14 @@
  *  1.9.11     2026-11-07      - Added a remote access choice (Hubitat cloud, external reverse proxy or local only) that replaces 'Disable cloud links', optional revocable view keys for web links, and a setting to block all cloud requests.  Web pages, map data and member commands are refused through the cloud or a reverse proxy unless it is the chosen remote access.  Map pages use relative URLs.
  *  1.9.12     2026-11-20      - Business and place names from the reverse geocode are no longer added as regions, which created false arrived/departed events.  The place name is shown in the member location, tiles and map history.
  *  1.9.13     2026-12-02      - Fixed exceptions after deleting an enabled member, on transition notifications for regions not on the hub, on member pages for unknown members, and when scheduling in half-hour time zones.  'Retrieve Region List from Secondary Hub' no longer deactivates the selected members.  Private members receive the home region as a valid waypoint list.  Fixed imperial units on the Google family map accuracy circle, trip odometer and speed icon, and 'null' battery and distance values.  Region edits are kept when the page refreshes.  Geocode provider defaults are stored as the enum value.
+ *  1.9.14     2026-12-03      - Updated the Android mobile app setup instructions to match the current OwnTracks app labels.
 */
 
 import groovy.transform.Field
 import groovy.json.JsonBuilder
 import java.text.SimpleDateFormat
 
-def appVersion() { return '1.9.13' }
+def appVersion() { return '1.9.14' }
 
 @Field static final Map BATTERY_STATUS = [ '0': 'Unknown', '1': 'Unplugged', '2': 'Charging', '3': 'Full' ]
 @Field static final Map DATA_CONNECTION = [ 'w': 'WiFi', 'm': 'Mobile', 'o': 'Offline'  ]
@@ -676,14 +677,17 @@ def installationInstructions() {
             |     <b>Android</b>\r
             |     <i>Preferences -> Connection\r
             |            Mode -> HTTP\r
-            |            Host -> <a href='${mobileUri}' target='_blank'>${mobileUri}</a>\r
+            |            Endpoint ->\r
+            |                   URL -> <a href='${mobileUri}' target='_blank'>${mobileUri}</a>\r
             |            Identification ->\r
-            |                   Username -> Name of the user's phone (IE: 'Kevin') \r
             |                   Device ID -> Optional extra descriptor (IE: 'Phone').  If using OwnTracks recorder, it would be desirable\r
-            |                                to keep this device ID common across device changes, since it logs 'username/deviceID'.${proxyLogin}\r
-            |        Preferences -> Advanced\r
-            |            Remote commands -> Selected\r
-            |            Remote configuration -> Selected</i>\r\r
+            |                                to keep this device ID common across device changes, since it logs 'username/deviceID'.\r
+            |            Credentials ->\r
+            |                   Username -> Name of the user's phone (IE: 'Kevin')${proxyLogin}\r
+            |        Preferences -> Remote Control\r
+            |            From Endpoint ->\r
+            |                   Remote commands -> Selected\r
+            |                   Remote configuration -> Selected</i>\r\r
             |     <b>iOS</b>\r
             |     <i>Tap (i) top left, and select 'Settings'.  Only the settings below need to be changed.\r
             |            Mode -> HTTP\r
@@ -3035,7 +3039,7 @@ def updateStatus(findMember, data) {
     findMember.loc  = data?.android?.loc
     findMember.cmd  = (data?.android?.cmd != null ? data?.android?.cmd : 1)
     if (findMember.cmd == 0) {
-        logWarn("'Remote Configuration' not enabled.  Open the Owntracks app for ${findMember.name} and select 'Preferences -> Advanced-> Remote configuration'")
+        logWarn("'Remote Configuration' not enabled.  Open the Owntracks app for ${findMember.name} and select 'Preferences -> Remote Control -> Remote configuration'")
     }
 
     /*

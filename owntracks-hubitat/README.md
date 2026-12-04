@@ -66,11 +66,14 @@ NOTE:  If you reinstall the OwnTracks app on Hubitat, the host URL below will ch
 	### Android
 	- Preferences -> Connection
 		- Mode -> HTTP
-		- Host -> Hubitat API link - click the 'Mobile App Installation Instructions' box in the Hubitat Owntracks App to get the link
+		- Endpoint ->
+			- URL -> Hubitat API link - click the 'Mobile App Installation Instructions' box in the Hubitat Owntracks App to get the link
 		- Identification ->
-			- Username -> Name of the user's phone that you would like to see on the maps (IE: 'Kevin')
 			- Device ID -> Optional extra descriptor (IE: 'Phone').  If using OwnTracks recorder, it would be desirable to keep this device ID common across device changes, since it logs 'username/deviceID'.
-		- Preferences -> Advanced
+		- Credentials ->
+			- Username -> Name of the user's phone that you would like to see on the maps (IE: 'Kevin')
+	- Preferences -> Remote Control
+		- From Endpoint ->
 			- Remote commands -> Selected
 			- Remote configuration -> Selected
 	### iOS
