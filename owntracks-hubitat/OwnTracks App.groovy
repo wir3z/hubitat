@@ -189,13 +189,14 @@
  *  1.9.12     2026-11-20      - Business and place names from the reverse geocode are no longer added as regions, which created false arrived/departed events.  The place name is shown in the member location, tiles and map history.
  *  1.9.13     2026-12-02      - Fixed exceptions after deleting an enabled member, on transition notifications for regions not on the hub, on member pages for unknown members, and when scheduling in half-hour time zones.  'Retrieve Region List from Secondary Hub' no longer deactivates the selected members.  Private members receive the home region as a valid waypoint list.  Fixed imperial units on the Google family map accuracy circle, trip odometer and speed icon, and 'null' battery and distance values.  Region edits are kept when the page refreshes.  Geocode provider defaults are stored as the enum value.
  *  1.9.14     2026-12-03      - Updated the Android mobile app setup instructions to match the current OwnTracks app labels.
+ *  1.9.15     2026-12-07      - Google family map: clicking a history point no longer opens the next point when the click lands on that point's outgoing bearing line.  An open history point stays on the same point when new locations arrive, and no longer switches to the followed member's history.
 */
 
 import groovy.transform.Field
 import groovy.json.JsonBuilder
 import java.text.SimpleDateFormat
 
-def appVersion() { return '1.9.14' }
+def appVersion() { return '1.9.15' }
 
 @Field static final Map BATTERY_STATUS = [ '0': 'Unknown', '1': 'Unplugged', '2': 'Charging', '3': 'Full' ]
 @Field static final Map DATA_CONNECTION = [ 'w': 'WiFi', 'm': 'Mobile', 'o': 'Offline'  ]
@@ -4525,6 +4526,9 @@ def generateGoogleFriendsMap() {
                     regions = [];
                     currentMember = "null";
                     historyMember = "null";
+                    // identifies the open history point by timestamp, since its index shifts as new locations arrive
+                    historyTst = null;
+                    historyFullTripStats = false;
                     lastUpdate = "Unknown";
                     registerDrawerListener = true;
 
@@ -4820,7 +4824,8 @@ def generateGoogleFriendsMap() {
                                             fillColor:locations[member].color,
                                             fillOpacity:historyGradient(${memberHistoryLength},past,minRadiusGradient),
                                             visible:false,
-                                            zIndex:past
+                                            // keep every circle above every bearing line, otherwise the next point's line starting at this circle captures the click
+                                            zIndex:past + ${memberHistoryLength}
                                         }
                                     )
                                     // Add a click listener for each radius, and set up the info window
@@ -4828,7 +4833,10 @@ def generateGoogleFriendsMap() {
                                         // user selected a history point
                                         infoWindow.close();
                                         infoWindow.setPosition(radius.getCenter());
-                                        infoWindowVisible = radius.zIndex;
+                                        // zIndex is offset by maxZIndex when the member is focused, so it can't be used as the history index
+                                        infoWindowVisible = past;
+                                        historyTst = locations[member].history[past].tst;
+                                        historyFullTripStats = false;
                                         infoWindow.setContent(historyContent(locations[member].name, locations[member].history, past, false));
                                         infoWindow.open(radius.map, radius);
                                         historyMember = locations[member].name;
@@ -4865,7 +4873,9 @@ def generateGoogleFriendsMap() {
                                         // user selected a history point
                                         infoWindow.close();
                                         infoWindow.setPosition(event.latLng);
-                                        infoWindowVisible = bearingLine.zIndex;
+                                        infoWindowVisible = past;
+                                        historyTst = locations[member].history[past].tst;
+                                        historyFullTripStats = true;
                                         infoWindow.setContent(historyContent(locations[member].name, locations[member].history, past, true));
                                         infoWindow.open(bearingLine.map, bearingLine);
                                         historyMember = locations[member].name;
@@ -5172,13 +5182,24 @@ def generateGoogleFriendsMap() {
                                                 // keep the selected member in focus
                                                 if ((markers[loc].marker.title == currentMember.name) || (markers[loc].marker.title == historyMember)) {
                                                     markers[loc].marker.zIndex = maxZIndex;
-                                                    // if a history info box is open
-                                                    if (infoWindowVisible >= 0) {
-                                                        infoWindow.setPosition(markers[loc].history[infoWindowVisible].radius.getCenter());
-                                                        infoWindow.setContent(historyContent(markers[loc].marker.title, locations[loc].history, infoWindowVisible, false));
-                                                    }
                                                 } else {
                                                     markers[loc].marker.zIndex = data.members[mem].zIndex;
+                                                }
+                                                // refresh an open history info box only for the member it belongs to, following the point to its new index
+                                                if ((infoWindowVisible >= 0) && (markers[loc].marker.title == historyMember)) {
+                                                    const historyIndex = locations[loc].history.findIndex((point) => point.tst == historyTst);
+                                                    if (historyIndex >= 0) {
+                                                        infoWindowVisible = historyIndex;
+                                                        infoWindow.setPosition(markers[loc].history[historyIndex].radius.getCenter());
+                                                        infoWindow.setContent(historyContent(historyMember, locations[loc].history, historyIndex, historyFullTripStats));
+                                                    } else {
+                                                        // the point aged out of the history
+                                                        infoWindow.close();
+                                                        infoWindowVisible = -2;
+                                                        tripNumber = 0;
+                                                        historyMember = "null";
+                                                        inhibitAutoZoom = false;
+                                                    }
                                                 }
                                             }
                                         }
